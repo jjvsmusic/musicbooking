@@ -317,6 +317,12 @@ thead th.rl { z-index:12; }
 .apq-meta span{display:flex;align-items:center;gap:4px}
 .apq-meta b{color:var(--tx)}
 .apq-acts{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.apq-cls{padding:3px 11px;border-radius:14px;border:1px solid var(--bd);background:var(--bg3);color:var(--tx2);font-size:.72rem;cursor:pointer}
+.apq-cls.on{background:rgba(230,126,34,.18);border-color:var(--org2);color:var(--org2);font-weight:700}
+.apq-slots{display:flex;flex-wrap:wrap;gap:4px}
+.apq-slot{display:inline-flex;align-items:center;gap:3px;padding:2px 8px;border-radius:6px;border:1px solid var(--bd);font-size:.72rem;cursor:pointer;background:var(--bg2,transparent);color:var(--tx)}
+.apq-slot input{accent-color:var(--grn2);margin:0}
+.apq-slot.off{opacity:.45;text-decoration:line-through}
 .apq-reject-wrap{flex:1;min-width:140px}
 /* 結果通知 */
 .apn-item{border-radius:8px;padding:10px 13px;margin-bottom:8px;font-size:.78rem;display:flex;flex-direction:column;gap:5px}
@@ -809,6 +815,7 @@ thead th.rl { z-index:12; }
         <button class="btn bgh bsm" id="apqBatchRejectCancel" style="padding:6px 10px">取消</button>
       </div>
     </div>
+    <div id="apqClassBar" class="hidden" style="display:flex;gap:6px;flex-wrap:wrap;align-items:center"></div>
     <div id="apqEmpty" class="txm txs" style="text-align:center;padding:20px 0">目前沒有待審核的預約申請</div>
     <div id="apqList"></div>
   </div>
@@ -1638,53 +1645,144 @@ function setFaviconBadge(count){
 }
 
 // 渲染審核清單 modal
+let apqClassFilter='__all__';   // 班級篩選
+let apqGroups={};               // gid -> {ids:[...], times:[...]}
+function apqClassOf(q){ return (users[q.booker]&&users[q.booker].class)||'未分班'; }
+function apqMinus(t){ const [h,m]=t.split(':').map(Number); const c=h*60+m+30; return p2(Math.floor(c/60))+':'+p2(c%60); }
+// 將同一人、同房、同日、同備註、連續 30 分鐘的申請合併為一組
+function apqBuildGroups(list){
+  const sorted=list.slice().sort((a,b)=>
+    (a.booker+'|'+a.room+'|'+a.date).localeCompare(b.booker+'|'+b.room+'|'+b.date)||a.time.localeCompare(b.time));
+  const groups=[];
+  sorted.forEach(q=>{
+    const exp=isPastSlot(q.date,q.time);
+    const last=groups[groups.length-1];
+    if(last && last.booker===q.booker && last.room===q.room && last.date===q.date
+       && (last.note||'')===(q.note||'') && !!last.override===!!q.override
+       && last.expired===exp && apqMinus(last.items[last.items.length-1].time)===q.time){
+      last.items.push(q);
+    } else {
+      groups.push({booker:q.booker,room:q.room,date:q.date,note:q.note,override:q.override,
+                   userType:q.userType,requestedAt:q.requestedAt,expired:exp,items:[q]});
+    }
+  });
+  return groups;
+}
+function apqSetClass(c){ apqClassFilter=c; renderApprovalList(); bindBatchEvents(); }
+function apqSlotChange(gid){
+  const g=apqGroups[gid]; if(!g) return;
+  const box=document.getElementById('apqg-'+gid); if(!box) return;
+  const chks=[...box.querySelectorAll('.apq-slotchk')];
+  chks.forEach(c=>c.closest('.apq-slot').classList.toggle('off',!c.checked));
+  const sel=chks.filter(c=>c.checked).map(c=>c.dataset.time).sort();
+  const rng=box.querySelector('.apq-range');
+  if(rng){
+    if(!sel.length) rng.textContent='（未選任何時段）';
+    else{
+      // 選取時段可能不連續，依連續區段顯示
+      const parts=[]; let st=sel[0], pv=sel[0];
+      for(let i=1;i<=sel.length;i++){
+        if(i<sel.length && apqMinus(pv)===sel[i]){ pv=sel[i]; continue; }
+        parts.push(st+'–'+apqMinus(pv)); st=sel[i]; pv=sel[i];
+      }
+      rng.textContent=parts.join('、')+`（共 ${sel.length}/${chks.length} 個半小時）`;
+    }
+  }
+}
+function apqSelectedOf(gid){
+  const box=document.getElementById('apqg-'+gid); const g=apqGroups[gid];
+  if(!box||!g) return {sel:[],trim:[]};
+  const sel=[],trim=[];
+  box.querySelectorAll('.apq-slotchk').forEach(c=>(c.checked?sel:trim).push(c.dataset.qid));
+  return {sel,trim};
+}
+// 同意這組：只核准勾選的時段，沒勾的時段視為「未核給」並通知申請人
+async function apqApproveGroup(gid){
+  const {sel,trim}=apqSelectedOf(gid);
+  if(!sel.length){ toast('請至少保留一個時段，或改按「拒絕」','e'); return; }
+  if(trim.length && !confirm(`將核准 ${sel.length} 個時段，另外 ${trim.length} 個未勾選的時段會被移除並通知申請人。確定？`)) return;
+  await batchApproveBookings(sel);
+  if(trim.length) await batchRejectBookings(trim,'管理員僅核給部分時段');
+  bindBatchEvents();
+}
+async function apqRejectGroup(gid){
+  const g=apqGroups[gid]; if(!g) return;
+  const inp=document.getElementById('apqReason-'+gid);
+  await batchRejectBookings(g.ids, inp?inp.value:'');
+  bindBatchEvents();
+}
 function renderApprovalList(){
   const listEl=G('apqList'); const emptyEl=G('apqEmpty'); const countEl=G('apqCount');
-  const batchBar=G('apqBatchBar');
+  const batchBar=G('apqBatchBar'); const clsBar=G('apqClassBar');
   if(!listEl) return;
-  const pending=apQueue.filter(q=>!q.resolved);
-  if(!pending.length){
+  const pendingAll=apQueue.filter(q=>!q.resolved);
+  if(!pendingAll.length){
     listEl.innerHTML=''; emptyEl.style.display='block';
     if(countEl) countEl.textContent='';
     if(batchBar) batchBar.classList.add('hidden');
+    if(clsBar) clsBar.classList.add('hidden');
     return;
+  }
+  // 班級篩選列
+  const clsCount={};
+  pendingAll.forEach(q=>{ const c=apqClassOf(q); clsCount[c]=(clsCount[c]||0)+1; });
+  if(apqClassFilter!=='__all__' && !clsCount[apqClassFilter]) apqClassFilter='__all__';
+  if(clsBar){
+    const names=Object.keys(clsCount).sort((a,b)=>{
+      const ia=classes.indexOf(a), ib=classes.indexOf(b);
+      return (ia<0?999:ia)-(ib<0?999:ib)||a.localeCompare(b,'zh-TW');
+    });
+    clsBar.classList.remove('hidden'); clsBar.style.display='flex';
+    clsBar.innerHTML=`<span class="txs txm">班級：</span>`
+      +`<button class="apq-cls${apqClassFilter==='__all__'?' on':''}" data-cls="__all__">全部（${pendingAll.length}）</button>`
+      +names.map(c=>`<button class="apq-cls${apqClassFilter===c?' on':''}" data-cls="${esc(c)}">${esc(c)}（${clsCount[c]}）</button>`).join('');
+    clsBar.querySelectorAll('.apq-cls').forEach(b=>b.onclick=()=>apqSetClass(b.dataset.cls));
   }
   emptyEl.style.display='none';
   if(batchBar) batchBar.classList.remove('hidden');
+  const pending=apqClassFilter==='__all__'?pendingAll:pendingAll.filter(q=>apqClassOf(q)===apqClassFilter);
+  const groups=apqBuildGroups(pending);
   const expiredCount=pending.filter(q=>isPastSlot(q.date,q.time)).length;
-  if(countEl) countEl.textContent=`共 ${pending.length} 筆待審核${expiredCount>0?`（含 ${expiredCount} 筆已過期）`:''}`;
+  if(countEl) countEl.textContent=`${apqClassFilter==='__all__'?'':apqClassFilter+'：'}共 ${pending.length} 筆待審核（合併為 ${groups.length} 組）${expiredCount>0?`，含 ${expiredCount} 筆已過期`:''}`;
   const dow=['日','一','二','三','四','五','六'];
-  listEl.innerHTML=pending.map(q=>{
-    const d=new Date(q.date+'T00:00:00');
+  apqGroups={};
+  listEl.innerHTML=groups.map(g=>{
+    const gid=String(g.items[0].id);
+    const times=g.items.map(i=>i.time);
+    apqGroups[gid]={ids:g.items.map(i=>i.id),times};
+    const d=new Date(g.date+'T00:00:00');
     const dowStr=isNaN(d.getDay())?'':` 週${dow[d.getDay()]}`;
-    const isExpired=isPastSlot(q.date,q.time);
-    const expiredBadge=isExpired
-      ?`<span style="background:rgba(100,100,100,.15);color:var(--tx3);border:1px solid rgba(100,100,100,.3);border-radius:8px;padding:1px 8px;font-size:.65rem;font-weight:600">⏰ 時段已過</span>`
-      :'';
-    const itemStyle=isExpired
-      ?'background:rgba(100,100,100,.05);border:1px solid rgba(100,100,100,.2);opacity:.85;'
-      :'';
-    return `<div class="apq-item" id="apqi-${esc(q.id)}" style="${itemStyle}">
+    const cls=apqClassOf(g.items[0]);
+    const expiredBadge=g.expired
+      ?`<span style="background:rgba(100,100,100,.15);color:var(--tx3);border:1px solid rgba(100,100,100,.3);border-radius:8px;padding:1px 8px;font-size:.65rem;font-weight:600">⏰ 時段已過</span>`:'';
+    const itemStyle=g.expired?'background:rgba(100,100,100,.05);border:1px solid rgba(100,100,100,.2);opacity:.85;':'';
+    const slotChips=g.expired
+      ?times.map(t=>`<span class="apq-slot">${esc(t)}</span>`).join('')
+      :g.items.map(i=>`<label class="apq-slot"><input type="checkbox" class="apq-slotchk" data-qid="${esc(i.id)}" data-time="${esc(i.time)}" checked onchange="apqSlotChange('${esc(gid)}')">${esc(i.time)}</label>`).join('');
+    const rangeTxt=`${times[0]}–${apqMinus(times[times.length-1])}（共 ${times.length} 個半小時）`;
+    return `<div class="apq-item" id="apqg-${esc(gid)}" style="${itemStyle}">
       <div style="display:flex;align-items:flex-start;gap:10px">
-        <input type="checkbox" class="apq-chk${isExpired?' apq-expired':''}" data-qid="${esc(q.id)}" data-expired="${isExpired?'1':'0'}" style="margin-top:3px;accent-color:${isExpired?'var(--tx3)':'var(--org2)'};width:15px;height:15px;flex-shrink:0;cursor:pointer">
+        <input type="checkbox" class="apq-chk${g.expired?' apq-expired':''}" data-gid="${esc(gid)}" data-expired="${g.expired?'1':'0'}" style="margin-top:3px;accent-color:${g.expired?'var(--tx3)':'var(--org2)'};width:15px;height:15px;flex-shrink:0;cursor:pointer">
         <div style="flex:1;min-width:0">
           <div class="apq-meta">
-            <span>🧑 <b>${esc(q.booker)}</b></span>
-            <span>🎹 <b>${esc(q.room)}</b></span>
-            <span>📅 <b>${esc(q.date)}${dowStr}</b></span>
-            <span>⏰ <b>${esc(q.time)}</b></span>
-            <span>📝 ${esc(q.note)}</span>
+            <span>🧑 <b>${esc(g.booker)}</b> <span style="color:var(--tx3);font-size:.7rem">${esc(cls)}</span></span>
+            <span>🎹 <b>${esc(g.room)}</b></span>
+            <span>📅 <b>${esc(g.date)}${dowStr}</b></span>
+            <span>⏰ <b class="apq-range">${esc(rangeTxt)}</b></span>
+            <span>📝 ${esc(g.note)}</span>
             ${expiredBadge}
-            ${q.override?`<span style="color:var(--org2);font-size:.68rem">⚠ 蓋過排課</span>`:''}
-            <span style="color:var(--tx3);font-size:.7rem">申請：${esc(q.requestedAt||'')}</span>
+            ${g.override?`<span style="color:var(--org2);font-size:.68rem">⚠ 蓋過排課</span>`:''}
+            <span style="color:var(--tx3);font-size:.7rem">申請：${esc(g.requestedAt||'')}</span>
           </div>
-          <div class="apq-acts">
-            ${isExpired
+          ${times.length>=1&&!g.expired?`<div style="font-size:.68rem;color:var(--tx3);margin:6px 0 3px">可取消勾選不想給的時段，按「同意」只核准勾選的：</div>`:''}
+          <div class="apq-slots">${slotChips}</div>
+          <div class="apq-acts" style="margin-top:8px">
+            ${g.expired
               ? `<span style="font-size:.72rem;color:var(--tx3);font-style:italic">此時段已過期，建議勾選後刪除</span>`
-              : `<button class="btn bg bsm" style="padding:5px 14px" onclick="approveBooking('${esc(q.id)}')">✓ 同意</button>
+              : `<button class="btn bg bsm" style="padding:5px 14px" onclick="apqApproveGroup('${esc(gid)}')">✓ 同意勾選時段</button>
                  <div class="apq-reject-wrap" style="display:flex;gap:6px;flex:1;min-width:140px">
-                   <input class="fi" id="apRejectReason-${esc(q.id)}" placeholder="拒絕原因（選填）" style="font-size:.75rem;padding:5px 8px">
-                   <button class="btn br bsm" style="white-space:nowrap;padding:5px 12px" onclick="rejectBooking('${esc(q.id)}', document.getElementById('apRejectReason-${esc(q.id)}').value)">✕ 拒絕</button>
+                   <input class="fi" id="apqReason-${esc(gid)}" placeholder="拒絕原因（選填）" style="font-size:.75rem;padding:5px 8px">
+                   <button class="btn br bsm" style="white-space:nowrap;padding:5px 12px" onclick="apqRejectGroup('${esc(gid)}')">✕ 全部拒絕</button>
                  </div>`
             }
           </div>
@@ -1693,12 +1791,11 @@ function renderApprovalList(){
     </div>`;
   }).join('');
 
-  // 更新勾選計數
   function updateSelCount(){
     const total=listEl.querySelectorAll('.apq-chk').length;
     const sel=listEl.querySelectorAll('.apq-chk:checked').length;
     const sc=G('apqSelCount');
-    if(sc) sc.textContent=sel>0?`已勾選 ${sel}／${total} 筆`:'';
+    if(sc) sc.textContent=sel>0?`已勾選 ${sel}／${total} 組`:'';
     const ca=G('apqCheckAll');
     if(ca){ ca.indeterminate=(sel>0&&sel<total); ca.checked=(sel>0&&sel===total); }
   }
@@ -1709,7 +1806,16 @@ function renderApprovalList(){
 // ═══════════════════════════════════
 // 取得目前勾選的 qid 列表
 function getCheckedQids(){
-  return [...document.querySelectorAll('.apq-chk:checked')].map(c=>c.dataset.qid);
+  // 組別勾選 → 展開成該組內「仍勾選」的時段 id（過期組沒有時段勾選框，整組展開）
+  const out=[];
+  document.querySelectorAll('.apq-chk:checked').forEach(c=>{
+    const g=apqGroups[c.dataset.gid]; if(!g) return;
+    const box=document.getElementById('apqg-'+c.dataset.gid);
+    const slotChks=box?box.querySelectorAll('.apq-slotchk'):[];
+    if(slotChks.length) slotChks.forEach(x=>{ if(x.checked) out.push(x.dataset.qid); });
+    else out.push(...g.ids);
+  });
+  return out;
 }
 
 // ═══════════════════════════════════
@@ -1852,7 +1958,7 @@ function bindBatchEvents(){
   if(ca){ ca.onchange=()=>{
     document.querySelectorAll('.apq-chk').forEach(c=>c.checked=ca.checked);
     const sc=G('apqSelCount'); const total=document.querySelectorAll('.apq-chk').length;
-    if(sc) sc.textContent=ca.checked?`已勾選 ${total}／${total} 筆`:'';
+    if(sc) sc.textContent=ca.checked?`已勾選 ${total}／${total} 組`:'';
   };}
   const brw=G('apqBatchRejectWrap');
   const ba=G('apqBatchApprove');
