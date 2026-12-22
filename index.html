@@ -682,6 +682,7 @@ thead th.rl { z-index:12; }
     <div id="pendOtherWrap" class="hidden fg"><label class="fl">備注內容</label><input id="pendNoteOther" class="fi" placeholder="請輸入備注"></div>
     <div class="fg"><label class="fl">您的密碼</label><input id="pendPwd" class="fi" type="password" placeholder="修改或刪除都需要密碼"></div>
     <p class="txs txm">要換日期或琴房，請先刪除這筆申請再重新預約。</p>
+    <button class="btn bgh bsm" onclick="closeModals();openQueryModal(curUser)">一次刪除多個時段</button>
     <div id="pendErr" class="ab ae hidden"></div>
   </div>
   <div class="mf"><button class="btn br bsm" id="pendDeleteBtn">刪除申請</button><button class="btn bgh bsm" data-close>返回</button><button class="btn bb bsm" id="pendSaveBtn">儲存修改</button></div>
@@ -2479,6 +2480,8 @@ function updateBoard(){
     if(isNaN(dow)) return;
     const dowKey=String(dow);
     
+    if(!isAdmin){ boardSelOn=false; boardSel.clear(); }
+    renderBoardBar();
     G('dayDisplay').textContent='週'+DAYS[dow];
     rebuildHeader();
     const body=G('boardBody'); body.innerHTML='';
@@ -2653,6 +2656,12 @@ function updateBoard(){
         }
 
         cell.appendChild(slot);
+        if(boardSelOn){
+          let item=null;
+          if(!isPast&&pendingQ) item={booker:pendingQ.booker,dateKey:ds,room,time,note:pendingQ.note,pendingId:pendingQ.id};
+          else if(!isPast&&bookD?.type==='book') item={booker:bookD.name,dateKey:ds,room,time,note:bookD.note};
+          markBoardSlot(cell,slot,item);
+        }
         td.appendChild(cell); tr.appendChild(td);
       });
       body.appendChild(tr);
@@ -3697,6 +3706,7 @@ G('dlTemplateBtn').addEventListener('click',()=>{
 // PAGE SWITCH
 // ═══════════════════════════════════
 function showPage(p){
+  if(boardSelOn) setBoardSel(false);
   const isB=p==='board'; const isA=p==='admin';
   G('boardPage').classList.toggle('active',isB); G('adminPage').classList.toggle('active',isA);
   G('navBoard').classList.toggle('active',isB); G('navAdmin').classList.toggle('active',isA);
@@ -3828,7 +3838,8 @@ let queryFixedResults = []; // 管理員用：固定排課/封鎖查詢結果
 
 function doQuery(){
   const name = G('queryName').value.trim();
-  if(!name){ toast('請輸入姓名','e'); return; }
+  if(!name&&!isAdmin){ toast('請輸入姓名','e'); return; }
+  qSel.clear();
   const fromD = G('queryFrom').value;
   const toD   = G('queryTo').value;
   const today = todayStr();
@@ -3850,13 +3861,13 @@ function doQuery(){
         const entry = roomData[time];
         if(!entry) return;
         if(entry.type === 'book'){
-          if(entry.name !== name) return;
+          if(name && entry.name !== name) return;
           let status, badgeCls;
           if(dateKey < today)       { status='已過去'; badgeCls='qb-past'; }
           else if(dateKey === today) { status='今日';   badgeCls='qb-today'; }
           else                       { status='待使用'; badgeCls='qb-future'; }
           const dow = new Date(dateKey+'T00:00:00').getDay();
-          queryResults.push({ dateKey, dow, room, time, note: entry.note||'—', status, badgeCls });
+          queryResults.push({ booker: entry.name, dateKey, dow, room, time, note: entry.note||'—', status, badgeCls });
         } else if(isAdmin && (entry.type==='fixed'||entry.type==='lock')){
           // 管理員：同時蒐集固定排課/封鎖（不限姓名，日期範圍內全撈）
           let status, badgeCls;
@@ -3922,9 +3933,9 @@ function doQuery(){
   }
 
   // 待審核申請
-  apQueue.filter(q=>!q.resolved&&q.booker===name&&!(fromD&&q.date<fromD)&&!(toD&&q.date>toD)).forEach(q=>{
+  apQueue.filter(q=>!q.resolved&&(!name||q.booker===name)&&!(fromD&&q.date<fromD)&&!(toD&&q.date>toD)).forEach(q=>{
     queryResults.push({ dateKey:q.date, dow:new Date(q.date+'T00:00:00').getDay(), room:q.room, time:q.time,
-      note:q.note||'—', status:'待審核', badgeCls:'qb-today', pendingId:q.id });
+      booker:q.booker, note:q.note||'—', status:'待審核', badgeCls:'qb-today', pendingId:q.id });
   });
 
   // 依日期、時段排序
@@ -3962,7 +3973,7 @@ function doQuery(){
     <div class="qstat-item"><div class="qstat-dot" style="background:var(--grn2)"></div><span style="color:var(--grn2)">待使用 <b>${future}</b></span></div>`;
   G('queryStatRow').classList.remove('hidden');
   G('queryTabBar').classList.remove('hidden');
-  G('queryTotalLabel').textContent = `共 ${total} 筆預約 · ${name}`;
+  G('queryTotalLabel').textContent = `共 ${total} 筆預約 · ${name||'全部人員'}`;
 
   renderQueryList();
 }
@@ -4010,9 +4021,10 @@ function renderQueryList(){
       const canEditPend = r.pendingId && !slotPast && isOwn;
       html += `<div class="qri" data-date="${esc(r.dateKey)}" data-room="${esc(r.room)}" data-time="${esc(r.time)}" style="flex-direction:column;align-items:stretch;cursor:default">
         <div style="display:flex;align-items:center;gap:8px">
+          ${!slotPast&&(isAdmin||r.booker===curUser)?`<input type="checkbox" class="qsel" data-key="${esc(qKey(r))}"${qSel.has(qKey(r))?' checked':''} style="width:18px;height:18px;flex:none">`:''}
           <div class="qri-left" style="flex:1;cursor:pointer" data-jump="1">
             <div class="qri-room">${esc(r.room)} &nbsp;<span style="color:var(--tx3)">·</span>&nbsp; <b style="color:var(--tx)">${esc(r.time)}</b></div>
-            <div class="qri-note">${esc(r.note)}</div>
+            <div class="qri-note">${name0()?'':esc(r.booker)+'・'}${esc(r.note)}</div>
           </div>
           <div class="qri-right" style="align-items:flex-end;gap:4px">
             <span class="qbadge ${r.badgeCls}">${r.status}${slotPast&&isToday?' (已過)':''}</span>
@@ -4033,7 +4045,7 @@ function renderQueryList(){
                  <button class="qri-del-cancel btn bgh bsm" style="white-space:nowrap">返回</button>
                </div>
                <div class="qri-del-err" style="display:none;color:var(--red2);font-size:.72rem;margin-top:5px"></div>`
-            : `<div style="font-size:.75rem;color:var(--tx2);margin-bottom:6px">確定要取消 <b>${esc(queryName)}</b> 在 ${esc(r.room)} · ${esc(r.time)} 的預約？</div>
+            : `<div style="font-size:.75rem;color:var(--tx2);margin-bottom:6px">確定要取消 <b>${esc(r.booker)}</b> 在 ${esc(r.room)} · ${esc(r.time)} 的預約？</div>
                <div class="fg" style="margin-bottom:8px"><label style="font-size:.71rem;color:var(--tx2)">取消原因 <span style="color:var(--red2)">*</span></label><input class="qri-reason fi" placeholder="請填寫原因（將通知預約者）" style="padding:6px 10px;font-size:.78rem"></div>
                <div style="display:flex;gap:6px">
                  <button class="qri-del-ok btn br bsm" style="white-space:nowrap">確認取消</button>
@@ -4046,7 +4058,8 @@ function renderQueryList(){
     });
   });
 
-  G('queryResultList').innerHTML = html;
+  G('queryResultList').innerHTML = BULK_BAR + html;
+  bindBulk();
 
   // 點擊左側內容跳至對應日期
   G('queryResultList').querySelectorAll('[data-jump]').forEach(el=>{
@@ -4135,6 +4148,180 @@ function renderQueryList(){
     });
   });
 }
+
+// ═══ 複選刪除／修改 ═══
+const qSel=new Set();
+let bulkMode='';
+function name0(){ return G('queryName').value.trim(); }
+function qKey(r){ return r.pendingId?'q:'+r.pendingId:`b:${r.dateKey}|${r.room}|${r.time}|${r.booker}`; }
+const BULK_BAR=`<div style="position:sticky;top:0;z-index:2;background:var(--bg2);padding:8px 13px;border-bottom:1px solid var(--bd)">
+  <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+    <label style="font-size:.75rem;flex:1"><input type="checkbox" id="qAll"> 全選　<span id="qCount"></span></label>
+    <button class="btn bb bsm hidden" id="qEdit">修改備注</button><button class="btn br bsm" id="qDel">刪除所選</button>
+  </div>
+  <div id="qPanel" class="hidden" style="margin-top:8px">
+    <select id="qNote" class="fs"><option value="自主練習">自主練習</option><option value="配伴奏">配伴奏</option><option value="">其他（自行輸入）</option></select>
+    <input id="qNoteText" class="fi" placeholder="其他備注內容">
+    <input id="qReason" class="fi" placeholder="取消原因（將通知預約者）">
+    <input id="qPwd" class="fi" type="password" placeholder="您的密碼">
+    <div id="qErr" class="ab ae hidden"></div>
+    <button class="btn br bsm" id="qGo"></button>
+  </div></div>`;
+function selectedItems(){
+  return queryResults.filter(r=>qSel.has(qKey(r)));
+}
+function bindBulk(){
+  const boxes=[...G('queryResultList').querySelectorAll('.qsel')];
+  const sync=()=>{ G('qCount').textContent=`已選 ${qSel.size} 筆`; G('qAll').checked=boxes.length>0&&boxes.every(b=>b.checked); hide('qPanel'); };
+  boxes.forEach(b=>b.onchange=()=>{ b.checked?qSel.add(b.dataset.key):qSel.delete(b.dataset.key); sync(); });
+  G('qAll').onchange=e=>{ boxes.forEach(b=>{ b.checked=e.target.checked; b.checked?qSel.add(b.dataset.key):qSel.delete(b.dataset.key); }); sync(); };
+  toggle('qEdit',isAdmin);
+  const open=mode=>{
+    if(!qSel.size){ toast('請先勾選預約','e'); return; }
+    bulkMode=mode;
+    const others=selectedItems().some(r=>r.booker!==curUser);
+    toggle('qNote',mode==='edit'); toggle('qNoteText',mode==='edit');
+    toggle('qReason',mode==='del'&&isAdmin&&others);
+    toggle('qPwd',!isAdmin);
+    G('qGo').textContent=`確認${mode==='del'?'刪除':'修改'} ${qSel.size} 筆`;
+    hide('qErr'); show('qPanel');
+  };
+  G('qDel').onclick=()=>open('del');
+  G('qEdit').onclick=()=>open('edit');
+  G('qGo').onclick=runBulk;
+  sync();
+}
+async function runBulk(){
+  const items=selectedItems(), del=bulkMode==='del', btn=G('qGo');
+  if(!items.length) return;
+  if(!isAdmin&&(users[curUser]?.pwd!==V('qPwd')||items.some(r=>r.booker!==curUser))){ showMErr('qErr','密碼錯誤'); return; }
+  const reason=V('qReason');
+  if(del&&isAdmin&&items.some(r=>r.booker!==curUser)&&!reason){ showMErr('qErr','請填寫取消原因'); return; }
+  const note=del?'':(V('qNote')||V('qNoteText'));
+  if(!del&&!note){ showMErr('qErr','請填寫備注內容'); return; }
+  btn.disabled=true;
+  if(await applyBulk(items,del,note,reason)) doQuery();
+  else { btn.disabled=false; showMErr('qErr','處理時發生錯誤，可能只完成一部分，請重新整理確認'); }
+}
+async function applyBulk(items,del,note,reason){
+  try{
+    const done=[];
+    // ① 已成立的預約：先讀最新資料，再一次寫入
+    const books=items.filter(r=>!r.pendingId);
+    if(books.length){
+      if(fbMode) for(const ds of new Set(books.map(r=>r.dateKey))) sysData[ds]=(await FB.get(`sysData/${ds}`))||{};
+      const patch={};
+      books.forEach(r=>{
+        const d=sysData[r.dateKey]?.[r.room]?.[r.time];
+        if(d?.type!=='book'||d.name!==r.booker) return;
+        let val=null;
+        if(del){
+          const dow=String(new Date(r.dateKey+'T00:00:00').getDay());
+          if(d.origFixed&&sysData[dow]?.[r.room]?.[r.time]?.type!=='fixed') val={type:'fixed',teacher:d.origFixed};
+        } else val={...d,note};
+        patch[`${r.dateKey}/${r.room}/${r.time}`]=val;
+        done.push(r);
+      });
+      if(done.length){
+        if(window.__markLocalSave) window.__markLocalSave();
+        if(fbMode) await FB.update('sysData',patch);
+        Object.entries(patch).forEach(([path,val])=>{
+          const [ds,room,time]=path.split('/');
+          if(val) sysData[ds][room][time]=val; else delete sysData[ds][room][time];
+        });
+        lss('jj_data',sysData);
+      }
+    }
+    // ② 待審核申請：一次交易
+    const ids=new Set(items.filter(r=>r.pendingId).map(r=>r.pendingId));
+    if(ids.size){
+      let hit=new Set();
+      await apQueueMutate(arr=>{
+        hit=new Set(arr.filter(q=>ids.has(q.id)).map(q=>q.id));
+        return del?arr.filter(q=>!ids.has(q.id)):arr.map(q=>ids.has(q.id)?{...q,note}:q);
+      });
+      done.push(...items.filter(r=>hit.has(r.pendingId)));
+    }
+    // ③ 管理員刪除他人預約：通知合併成一次寫入
+    const others=del&&isAdmin?done.filter(r=>r.booker!==curUser):[];
+    if(others.length){
+      const patch={};
+      for(const u of new Set(others.map(r=>r.booker))){
+        const old=fbMode?await FB.get(`notifs/${u}`):notifs[u];
+        const add=others.filter(r=>r.booker===u).map(r=>({room:r.room,date:r.dateKey,time:r.time,note:r.note,reason,adminName:curUser,t:new Date().toLocaleString('zh-TW')}));
+        notifs[u]=patch[u]=[...(Array.isArray(old)?old:[]),...add].slice(-20);
+      }
+      lss('jj_notifs',notifs);
+      if(fbMode) await FB.update('notifs',patch);
+    }
+    done.forEach(r=>addLog({t:new Date().toLocaleString('zh-TW'),msg:`${isAdmin?'[管理員 '+curUser+']':curUser} 批次${del?'刪除':'修改'} ${r.booker} ${r.room} ${r.dateKey} ${r.time}${del&&reason?'，原因：'+reason:''}${del?'':'（'+note+'）'}`,cancellable:false}));
+    updateApBadge(); updateBoard(); renderApprovalList(); bindBatchEvents(); if(isAdmin) refreshAdminLog();
+    const skip=items.length-done.length;
+    toast(`已${del?'刪除':'修改'} ${done.length} 筆${skip?`，${skip} 筆已有變動未處理`:''}`,'s');
+    return true;
+  }catch(err){ console.error('[批次處理]',err); return false; }
+}
+
+// ═══ 管理員：看板直接多選 ═══
+let boardSelOn=false;
+const boardSel=new Map();
+function setBoardSel(on){
+  boardSelOn=on; boardSel.clear(); hide('bsPanel'); updateBoard();
+}
+function renderBoardBar(){
+  G('bsToggle').classList.toggle('hidden',!isAdmin);
+  G('bsToggle').textContent=boardSelOn?'✕ 結束多選':'☑ 多選';
+  G('bsBar').classList.toggle('hidden',!boardSelOn);
+  G('bsCount').textContent=`已選 ${boardSel.size} 筆（可切換時段、日期繼續勾選）`;
+}
+function markBoardSlot(cell,slot,item){
+  if(item){
+    const key=qKey(item), on=boardSel.has(key);
+    slot.insertAdjacentHTML('afterbegin',`<span style="font-size:1rem;line-height:1">${on?'☑':'☐'}</span>`);
+    if(on) slot.style.outline='3px solid var(--blue2)';
+  }
+  // 多選模式下攔截原本的點擊（含批准／拒絕按鈕）
+  cell.addEventListener('click',e=>{
+    e.stopPropagation(); e.preventDefault();
+    if(!item) return;
+    const key=qKey(item);
+    boardSel.has(key)?boardSel.delete(key):boardSel.set(key,item);
+    hide('bsPanel'); updateBoard();
+  },true);
+}
+function openBoardPanel(mode){
+  if(!boardSel.size){ toast('請先在看板勾選預約','e'); return; }
+  const del=mode==='del';
+  G('bsPanel').dataset.mode=mode;
+  toggle('bsReason',del&&[...boardSel.values()].some(r=>r.booker!==curUser));
+  toggle('bsNote',!del);
+  G('bsReason').value=''; G('bsNote').value='';
+  G('bsGo').textContent=`確認${del?'刪除':'修改'} ${boardSel.size} 筆`;
+  G('bsGo').disabled=false;
+  show('bsPanel');
+}
+document.body.insertAdjacentHTML('beforeend',`<div id="bsBar" class="hidden" style="position:fixed;left:8px;right:8px;bottom:calc(8px + env(safe-area-inset-bottom,0px));z-index:90;max-width:520px;margin:auto;background:var(--bg2);border:1px solid var(--bd);border-radius:10px;padding:10px 12px;box-shadow:0 4px 18px rgba(0,0,0,.3)">
+  <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap"><span id="bsCount" style="flex:1;font-size:.75rem"></span>
+    <button class="btn bb bsm" id="bsEdit">修改備注</button><button class="btn br bsm" id="bsDel">刪除所選</button><button class="btn bgh bsm" id="bsExit">結束</button></div>
+  <div id="bsPanel" class="hidden" style="margin-top:8px">
+    <input id="bsReason" class="fi" placeholder="取消原因（將通知預約者）">
+    <input id="bsNote" class="fi" placeholder="新的備注內容">
+    <button class="btn br bsm" id="bsGo" style="margin-top:6px"></button></div></div>`);
+G('btnEV').insertAdjacentHTML('afterend','<button class="btn bgh bsm hidden" id="bsToggle">☑ 多選</button>');
+G('bsToggle').onclick=()=>setBoardSel(!boardSelOn);
+G('bsExit').onclick=()=>setBoardSel(false);
+G('bsDel').onclick=()=>openBoardPanel('del');
+G('bsEdit').onclick=()=>openBoardPanel('edit');
+G('bsGo').onclick=async()=>{
+  const del=G('bsPanel').dataset.mode==='del', items=[...boardSel.values()];
+  const reason=V('bsReason'), note=del?'':V('bsNote');
+  if(!isAdmin||!items.length) return;
+  if(del&&items.some(r=>r.booker!==curUser)&&!reason){ toast('請填寫取消原因','e'); return; }
+  if(!del&&!note){ toast('請填寫備注內容','e'); return; }
+  G('bsGo').disabled=true;
+  if(await applyBulk(items,del,note,reason)) setBoardSel(false);
+  else { G('bsGo').disabled=false; toast('處理時發生錯誤，請重新整理確認','e'); }
+};
 
 // ── 管理員固定排課/封鎖查詢結果渲染 ──
 function renderQueryFixedList(){
