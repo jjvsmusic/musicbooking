@@ -670,6 +670,23 @@ thead th.rl { z-index:12; }
   <div class="mf"><button class="btn bgh bsm" data-close>取消</button><button class="btn bb" id="confirmEditBookBtn">✓ 確認修改</button></div>
 </div>
 
+<div class="modal" id="pendingModal">
+  <div class="mh"><div class="mt" style="color:var(--org2)">⏳ 修改或刪除待審核申請</div><button class="mc" data-close>×</button></div>
+  <div class="mb">
+    <div class="ib" id="pendingInfo"></div>
+    <div class="fg"><label class="fl">時段（同一天、同琴房）</label><select id="pendTime" class="fs"></select></div>
+    <div class="fg"><label class="fl">備注類型</label><select id="pendNoteSelect" class="fs"><option value="自主練習">自主練習</option><option value="主副修課">主副修課</option><option value="配伴奏">配伴奏</option><option value="共練">自主練習與他人共練</option><option value="特別時段">教師同意特別時段練習</option><option value="other">其他</option></select></div>
+    <div id="pendLessonWrap" class="hidden flex gap8"><div class="fg flex1"><label class="fl">授課老師</label><input id="pendLessonTeacher" class="fi" placeholder="例：王老師"></div><div class="fg flex1"><label class="fl">課程樂器</label><input id="pendLessonInstrument" class="fi" placeholder="例：鋼琴"></div></div>
+    <div id="pendCoWrap" class="hidden fg"><label class="fl">共練他人姓名</label><input id="pendCoName" class="fi" placeholder="請輸入共練者姓名"></div>
+    <div id="pendSpecialWrap" class="hidden fg"><label class="fl">教師姓名</label><input id="pendSpecialTeacher" class="fi" placeholder="輸入姓名（系統自動加「教師」）"></div>
+    <div id="pendOtherWrap" class="hidden fg"><label class="fl">備注內容</label><input id="pendNoteOther" class="fi" placeholder="請輸入備注"></div>
+    <div class="fg"><label class="fl">您的密碼</label><input id="pendPwd" class="fi" type="password" placeholder="修改或刪除都需要密碼"></div>
+    <p class="txs txm">要換日期或琴房，請先刪除這筆申請再重新預約。</p>
+    <div id="pendErr" class="ab ae hidden"></div>
+  </div>
+  <div class="mf"><button class="btn br bsm" id="pendDeleteBtn">刪除申請</button><button class="btn bgh bsm" data-close>返回</button><button class="btn bb bsm" id="pendSaveBtn">儲存修改</button></div>
+</div>
+
 <div class="modal" id="notifModal">
   <div class="mh"><div class="mt" style="color:var(--red2)">📢 預約異動通知</div></div>
   <div class="mb"><p class="txs txm" style="margin-bottom:12px">您有以下預約已被管理員取消：</p><div id="notifList"></div></div>
@@ -1191,7 +1208,7 @@ function closeModal(id){ const el=G(id); if(el) el.style.display='none'; }
 function closeModals(){
   if(forcePwdChange) return;
   G('overlay').style.display='none';
-  ['confirmModal','bookModal','deleteModal','adminDelSetModal','notifModal','changePwdModal','editBookModal','adminWriteModal','editFixedModal','queryModal','viewInfoModal','approvalModal','apResultModal'].forEach(id=>closeModal(id));
+  ['confirmModal','bookModal','deleteModal','adminDelSetModal','notifModal','changePwdModal','editBookModal','adminWriteModal','editFixedModal','queryModal','viewInfoModal','approvalModal','apResultModal','pendingModal'].forEach(id=>closeModal(id));
 }
 function showMErr(id,msg){ const e=G(id); e.textContent=msg; e.classList.remove('hidden'); }
 
@@ -1418,18 +1435,12 @@ function startListeners(){
   const u6=FB.listen('apQueue',v=>{
     // ★ 修正 Bug 3：
     //   (a) 寫入保護期內忽略推送
-    //   (b) Firebase 推送的陣列若比本地「少」（代表本地剛做了刪除/批准），
-    //       不允許覆蓋，防止重連後把已刪資料推回來
+    //   (b) 筆數變少也要接受：預約者可自行刪除申請
     if(_apQueueWriting) return;
     if(v&&Array.isArray(v)){
       // 若 Firebase 推送的筆數 > 本地，代表有新申請進來，接受更新
       // 若 Firebase 推送的筆數 ≤ 本地，且本地剛做過寫入（localStorage 版本較新），跳過
       const prevCount=apQueue.length;
-      if(v.length < prevCount){
-        // Firebase 快照比本地少，代表本地刪除操作尚未被 Firebase 同步回來
-        // 此時不覆蓋，避免「刪了又回來」
-        return;
-      }
       // 內容相同時也不重繪，節省效能
       if(JSON.stringify(v)===JSON.stringify(apQueue)) return;
       apQueue=v; lss('jj_apQueue',v);
@@ -1520,8 +1531,132 @@ function needsApproval(ds, time, room){
   return {needed:false, override:false};
 }
 
+// ── 預約者修改／刪除自己的待審核申請 ──
+let pendingEditId='';
+// 審核前先取得伺服器最新的佇列，避免依舊資料批准
+async function syncApQueue(){
+  if(!fbMode) return;
+  const v=await FB.get('apQueue');
+  apQueue=Array.isArray(v)?v:[];
+  lss('jj_apQueue',apQueue);
+}
+function refreshPendingViews(){
+  updateApBadge(); updateBoard(); renderApprovalList(); bindBatchEvents();
+  if(G('queryModal').style.display==='block' && G('queryName').value.trim()) doQuery();
+}
+// 此時段能否改成它（條件與送出審核申請時相同）
+function canMoveTo(q,t){
+  if(isPastSlot(q.date,t)) return false;
+  const ap=needsApproval(q.date,t,q.room);
+  if(!ap.needed) return false;
+  if(apQueue.some(x=>x.id!==q.id&&x.date===q.date&&x.room===q.room&&x.time===t)) return false;
+  const d=sysData[q.date]?.[q.room]?.[t];
+  if(d?.type==='book') return false;
+  if(d?.type==='lock'&&!ap.override) return false;
+  const dowKey=String(new Date(q.date+'T00:00:00').getDay());
+  const fix=sysData[dowKey]?.[q.room]?.[t]||d;
+  if(fix?.type==='fixed'&&!ap.override&&!isNameInFixed(fix.teacher||fix.note||'',curUser)&&todayStr()<yesterdayOf(q.date)) return false;
+  return true;
+}
+function togglePendNote(v){
+  toggle('pendLessonWrap',v==='主副修課'); toggle('pendCoWrap',v==='共練');
+  toggle('pendSpecialWrap',v==='特別時段'); toggle('pendOtherWrap',v==='other');
+}
+function openPendingModal(qid){
+  const q=apQueue.find(x=>x.id===qid);
+  if(!q||q.booker!==curUser||isPastSlot(q.date,q.time)) return;
+  closeModals();
+  pendingEditId=qid;
+  G('pendingInfo').innerHTML=`
+    <div class="ir"><span class="ila">琴房</span><span class="ilv ac">${esc(q.room)}</span></div>
+    <div class="ir"><span class="ila">日期</span><span class="ilv">${esc(q.date)}</span></div>
+    <div class="ir"><span class="ila">預約人</span><span class="ilv">${esc(q.booker)}</span></div>`;
+  G('pendTime').innerHTML=TIME_SLOTS.filter(t=>t===q.time||canMoveTo(q,t))
+    .map(t=>`<option value="${t}"${t===q.time?' selected':''}>${t}${t===q.time?'（目前）':''}</option>`).join('');
+  const note=q.note||'', parts=note.split('・');
+  let type=['主副修課','共練','特別時段'].find(k=>note.startsWith(k+'・'));
+  if(!type) type=(note==='自主練習'||note==='配伴奏')?note:'other';
+  G('pendNoteSelect').value=type; togglePendNote(type);
+  G('pendLessonTeacher').value=type==='主副修課'?(parts[1]||''):'';
+  G('pendLessonInstrument').value=type==='主副修課'?(parts[2]||''):'';
+  G('pendCoName').value=type==='共練'?(parts[1]||''):'';
+  G('pendSpecialTeacher').value=type==='特別時段'?(parts[1]||'').replace(/教師$/,''):'';
+  G('pendNoteOther').value=type==='other'?note:'';
+  G('pendPwd').value=''; hide('pendErr');
+  delete G('pendDeleteBtn').dataset.armed; G('pendDeleteBtn').textContent='刪除申請';
+  openModal('pendingModal');
+}
+G('pendNoteSelect').addEventListener('change',function(){ togglePendNote(this.value); });
+function checkPendPwd(){
+  if(users[curUser]?.pwd===V('pendPwd')) return true;
+  showMErr('pendErr','密碼錯誤'); return false;
+}
+function pendGone(){
+  closeModals(); refreshPendingViews();
+  toast('這筆申請已經審核或刪除，請查看最新狀態','e');
+}
+G('pendSaveBtn').addEventListener('click', async ()=>{
+  let note=G('pendNoteSelect').value;
+  if(note==='主副修課'){ const t=V('pendLessonTeacher'),ins=V('pendLessonInstrument'); if(!t||!ins){ showMErr('pendErr','請填寫授課老師與課程樂器'); return; } note=`主副修課・${t}・${ins}`; }
+  else if(note==='共練'){ const co=V('pendCoName'); if(!co){ showMErr('pendErr','請填寫共練者姓名'); return; } note=`共練・${co}`; }
+  else if(note==='特別時段'){ const sp=V('pendSpecialTeacher'); if(!sp){ showMErr('pendErr','請填寫教師姓名'); return; } note=`特別時段・${sp}教師`; }
+  else if(note==='other'){ note=V('pendNoteOther'); if(!note){ showMErr('pendErr','請填寫備注內容'); return; } }
+  if(!checkPendPwd()) return;
+  const newTime=V('pendTime'), qid=pendingEditId;
+  try{
+    await syncApQueue();
+    const q=apQueue.find(x=>x.id===qid);
+    if(!q){ pendGone(); return; }
+    if(newTime!==q.time&&!canMoveTo(q,newTime)){ showMErr('pendErr','這個時段剛被使用，請改選其他時段'); return; }
+    const dowKey=String(new Date(q.date+'T00:00:00').getDay());
+    const d=sysData[q.date]?.[q.room]?.[newTime], w=sysData[dowKey]?.[q.room]?.[newTime];
+    const origFixed=d?.type==='fixed'?(d.teacher||d.note||''):w?.type==='fixed'?(w.teacher||w.note||''):null;
+    const override=needsApproval(q.date,newTime,q.room).override;
+    let found=false, clash=false;
+    await apQueueMutate(arr=>{
+      const i=arr.findIndex(x=>x.id===qid);
+      found=i>=0;
+      clash=arr.some(x=>x.id!==qid&&x.date===q.date&&x.room===q.room&&x.time===newTime);
+      if(found&&!clash) arr[i]={...arr[i],time:newTime,note,origFixed:origFixed||null,override:newTime===q.time?!!arr[i].override:override};
+      return arr;
+    });
+    if(!found){ pendGone(); return; }
+    if(clash){ showMErr('pendErr','這個時段剛有人送出申請，請改選其他時段'); return; }
+    addLog({t:new Date().toLocaleString('zh-TW'),msg:`${curUser} 修改審核申請 ${q.room} ${q.date} ${q.time} → ${newTime}（${note}）`,cancellable:false});
+    closeModals(); refreshPendingViews();
+    toast('申請已修改，仍待管理員審核','s');
+  }catch(err){ console.error('[修改申請]',err); showMErr('pendErr','儲存失敗，請重新整理後再試'); }
+});
+G('pendDeleteBtn').addEventListener('click', async function(){
+  if(!checkPendPwd()) return;
+  if(!this.dataset.armed){ this.dataset.armed='1'; this.textContent='再按一次確認刪除'; return; }
+  const qid=pendingEditId;
+    try{
+      let removed=null;
+      await apQueueMutate(arr=>{ removed=arr.find(x=>x.id===qid)||null; return arr.filter(x=>x.id!==qid); });
+      if(!removed){ pendGone(); return; }
+      addLog({t:new Date().toLocaleString('zh-TW'),msg:`${curUser} 刪除審核申請 ${removed.room} ${removed.date} ${removed.time}`,cancellable:false});
+      closeModals(); refreshPendingViews();
+      toast('申請已刪除','i');
+    }catch(err){ console.error('[刪除申請]',err); showMErr('pendErr','刪除失敗，請重新整理後再試'); }
+});
+
+// 只回傳管理員看到之後沒有被刪除或修改的申請
+async function apqFresh(ids){
+  const sig=id=>{ const q=apQueue.find(x=>x.id===id); return q?`${q.time}|${q.note}`:null; };
+  const seen=ids.map(sig);
+  await syncApQueue();
+  const ok=ids.filter((id,i)=>seen[i]!==null&&sig(id)===seen[i]);
+  if(ok.length<ids.length){
+    refreshPendingViews();
+    toast(`${ids.length-ok.length} 筆申請已被申請者修改或刪除，請重新確認`,'e');
+  }
+  return ok;
+}
+
 // 管理員批准
 async function approveBooking(qid){
+  if(!(await apqFresh([qid])).length) return;
   const idx=apQueue.findIndex(q=>q.id===qid);
   if(idx<0) return;
   const q=apQueue[idx];
@@ -1556,6 +1691,7 @@ async function approveBooking(qid){
 
 // 管理員拒絕
 async function rejectBooking(qid, reason){
+  if(!(await apqFresh([qid])).length) return;
   const idx=apQueue.findIndex(q=>q.id===qid);
   if(idx<0) return;
   const q=apQueue[idx];
@@ -1822,6 +1958,7 @@ function getCheckedQids(){
 // 批次審核：一次性批量寫入（節省 Firebase 費用）
 // ═══════════════════════════════════
 async function batchApproveBookings(ids){
+  ids=await apqFresh(ids);
   if(!ids.length) return;
   const now=new Date().toLocaleString('zh-TW');
   const notifsByUser={};  // { booker: [notif,...] }
@@ -1888,6 +2025,7 @@ async function batchApproveBookings(ids){
 }
 
 async function batchRejectBookings(ids, reason){
+  ids=await apqFresh(ids);
   if(!ids.length) return;
   const now=new Date().toLocaleString('zh-TW');
   const notifsByUser={};
@@ -2392,8 +2530,10 @@ function updateBoard(){
           } else if(pendingQ.booker===curUser && !isPast){
             const hint=document.createElement('div');
             hint.style.cssText='font-size:.5rem;opacity:.8;margin-top:2px';
-            hint.textContent='等待管理員審核';
+            hint.textContent='點此修改／刪除';
             slot.appendChild(hint);
+            slot.style.cursor='pointer';
+            slot.addEventListener('click',()=>openPendingModal(pendingQ.id));
           }
         } else if(bookD){
           if(bookD.type==='lock'){
@@ -3781,6 +3921,12 @@ function doQuery(){
     queryFixedResults.sort((a,b)=>a.dateKey.localeCompare(b.dateKey)||a.room.localeCompare(b.room)||a.time.localeCompare(b.time));
   }
 
+  // 待審核申請
+  apQueue.filter(q=>!q.resolved&&q.booker===name&&!(fromD&&q.date<fromD)&&!(toD&&q.date>toD)).forEach(q=>{
+    queryResults.push({ dateKey:q.date, dow:new Date(q.date+'T00:00:00').getDay(), room:q.room, time:q.time,
+      note:q.note||'—', status:'待審核', badgeCls:'qb-today', pendingId:q.id });
+  });
+
   // 依日期、時段排序
   queryResults.sort((a,b)=> a.dateKey.localeCompare(b.dateKey)||a.time.localeCompare(b.time));
 
@@ -3860,7 +4006,8 @@ function renderQueryList(){
       const slotPast = (r.dateKey < today) || (isToday && (rh < now.getHours() || (rh===now.getHours()&&rm<=now.getMinutes())));
       const queryName = G('queryName').value.trim();
       const isOwn = curUser && queryName === curUser;
-      const canDel = !slotPast && (isOwn || isAdmin);
+      const canDel = !r.pendingId && !slotPast && (isOwn || isAdmin);
+      const canEditPend = r.pendingId && !slotPast && isOwn;
       html += `<div class="qri" data-date="${esc(r.dateKey)}" data-room="${esc(r.room)}" data-time="${esc(r.time)}" style="flex-direction:column;align-items:stretch;cursor:default">
         <div style="display:flex;align-items:center;gap:8px">
           <div class="qri-left" style="flex:1;cursor:pointer" data-jump="1">
@@ -3871,6 +4018,8 @@ function renderQueryList(){
             <span class="qbadge ${r.badgeCls}">${r.status}${slotPast&&isToday?' (已過)':''}</span>
             ${canDel
               ? `<button class="qri-del-btn" data-date="${esc(r.dateKey)}" data-room="${esc(r.room)}" data-time="${esc(r.time)}" style="background:rgba(217,64,64,.12);border:1px solid rgba(217,64,64,.3);color:var(--red2);border-radius:12px;padding:2px 10px;font-size:.62rem;cursor:pointer;font-family:'Noto Sans TC',sans-serif;white-space:nowrap">✕ 取消預約</button>`
+              : canEditPend
+              ? `<button class="qri-pend-btn btn bgh bsm" data-qid="${esc(r.pendingId)}">修改／刪除</button>`
               : `<span style="font-size:.6rem;color:var(--tx3)">點擊跳至看板</span>`
             }
           </div>
@@ -3922,6 +4071,10 @@ function renderQueryList(){
       updateBoard();
       G('boardPage').scrollIntoView({behavior:'smooth'});
     });
+  });
+
+  G('queryResultList').querySelectorAll('.qri-pend-btn').forEach(btn=>{
+    btn.addEventListener('click', e=>{ e.stopPropagation(); openPendingModal(btn.dataset.qid); });
   });
 
   // 取消預約按鈕：展開確認區
