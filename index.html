@@ -970,7 +970,21 @@ if(!users[ADMIN_NAME]) users[ADMIN_NAME]={pwd:ADMIN_KEY,type:'admin'};
 async function saveRooms(){ lss('jj_rooms',rooms); if(fbMode) await FB.set('rooms',rooms); }
 async function saveUsers(){ lss('jj_users',users); if(fbMode) await FB.set('users',users); }
 async function saveClasses(){ lss('jj_classes',classes); if(fbMode) await FB.set('classes',classes); }
-async function saveData(){  lss('jj_data',sysData); if(window.__markLocalSave) window.__markLocalSave(); if(fbMode) await FB.set('sysData',sysData); }
+let _sysSynced={};
+async function saveData(){
+  lss('jj_data',sysData);
+  if(window.__markLocalSave) window.__markLocalSave();
+  if(!fbMode) return;
+  // ★ 費用優化：只寫入有異動的日期節點，不再整包覆寫 sysData（原約 3.7MB）
+  const patch={};
+  for(const k of Object.keys(sysData)){
+    const cur=JSON.stringify(sysData[k]||{});
+    if(_sysSynced[k]!==cur){ patch[k]=sysData[k]; }
+  }
+  if(Object.keys(patch).length===0) return;
+  await FB.update('sysData',patch);
+  for(const k of Object.keys(patch)) _sysSynced[k]=JSON.stringify(patch[k]||{});
+}
 // saveLogs 有兩個版本：立即版（用於主動儲存）和防抖版（用於 addLog 高頻呼叫）
 async function saveNotifs(targetUser){
   // ★ 只寫入單一用戶的路徑，不覆蓋整包 notifs
@@ -1127,7 +1141,16 @@ async function loadFromFirebase(){
   if(r) { rooms=r; lss('jj_rooms',rooms); }
   const u=await FB.get('users');   if(u) { users=u; lss('jj_users',users); }
   const cl=await FB.get('classes');if(cl&&Array.isArray(cl)){ classes=cl; lss('jj_classes',classes); }
-  const s=await FB.get('sysData'); if(s) { sysData=s; lss('jj_data',sysData); }
+  // ★ 費用優化：只下載需要的日期範圍（昨天到往後14天）與固定排課（0~6），
+  //   不再整包下載 sysData（原約 3.7MB，含 2025 年起所有歷史日期）
+  {
+    const keys=[];
+    for(let i=-1;i<=14;i++){ const d=new Date(); d.setDate(d.getDate()+i); keys.push(d.toISOString().slice(0,10)); }
+    for(let dow=0;dow<=6;dow++) keys.push(String(dow));
+    const vals=await Promise.all(keys.map(k=>FB.get('sysData/'+k).catch(()=>null)));
+    keys.forEach((k,idx)=>{ if(vals[idx]!=null){ sysData[k]=vals[idx]; } _sysSynced[k]=JSON.stringify(sysData[k]||{}); });
+    lss('jj_data',sysData);
+  }
   // ★ logs 只有管理員需要，且限制筆數 — 移到登入後按需載入
   // ★ notifs / apNotifs 只拉自己的 — 移到登入後按用戶路徑載入
   const ru=await FB.get('rules');  if(ru!=null) { lss('jj_rules',ru); }
@@ -1998,7 +2021,7 @@ async function batchApproveBookings(ids){
   if(fbMode){
     // ① 批次寫入 sysData（一次 set 整包，而非逐筆）
     if(window.__markLocalSave) window.__markLocalSave();
-    const sysDataPromise=FB.set('sysData',sysData);
+    const sysDataPromise=saveData(); // ★ 只寫異動日期節點
     // ② apQueue 改用 transaction，針對伺服器最新陣列移除這批 id，避免舊分頁覆蓋別人剛做的變更
     const queuePromise=apQueueMutate(arr=>arr.filter(x=>!ids.includes(x.id)));
     // ③ 通知分用戶寫入（各用戶各一次，數量 = 不同申請人數量）
