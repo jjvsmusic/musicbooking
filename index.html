@@ -24,6 +24,8 @@
 import { initializeApp } from 'https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js';
 import { getDatabase, ref, set, get, onValue, remove, update, runTransaction }
   from 'https://www.gstatic.com/firebasejs/10.12.0/firebase-database.js';
+import { getAuth, signInAnonymously }
+  from 'https://www.gstatic.com/firebasejs/10.12.0/firebase-auth.js';
 // ══════════════════════════════════════════════
 // ★ 請將下方設定替換為您自己的 Firebase 設定 ★
 // ══════════════════════════════════════════════
@@ -45,6 +47,9 @@ function initFirebase(){
   try{
     app = initializeApp(FIREBASE_CONFIG);
     db  = getDatabase(app);
+    // ★ 安全規則配套：背景匿名登入（使用者無感、密碼不變），
+    //   讓規則可以要求「登入後才能寫入」，看板維持公開唯讀
+    signInAnonymously(getAuth(app)).catch(e=>console.warn('[Firebase] 匿名登入失敗', e));
     FB_READY = true;
     watchConnectionState(db);   // ← 啟動連線狀態監聽
     window.__fbReady(db);
